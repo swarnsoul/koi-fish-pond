@@ -149,6 +149,7 @@
     alpha: true,
     antialias: true,
     premultipliedAlpha: true,
+    powerPreference: "high-performance",
   });
   if (!gl) {
     throw new Error("WebGL2 is required for the koi pond shader pipeline.");
@@ -174,21 +175,28 @@
 
   const clickRings = [];
   const activePointers = new Map();
+  const ringData = new Float32Array(24);
 
   let kois = [];
   let ambientTimer = 0.4;
   let simTime = 0;
   let lastTime = 0;
   let accumulator = 0;
+  let rippleDirty = true;
   let glInitialized = false;
   let ready = false;
 
-  // WebGL resources
+  // WebGL resources & cached uniform locations
   let quadVAO = null;
   let bgProgram = null;
   let koiProgram = null;
   let blurProgram = null;
   let waterProgram = null;
+
+  let bgU = null;
+  let koiU = null;
+  let blurU = null;
+  let waterU = null;
 
   let bgTex = null;
   let bgMobileTex = null;
@@ -327,10 +335,14 @@
     disposeFBO(blurFBO);
     if (rippleTex) gl.deleteTexture(rippleTex);
 
-    sceneFBO = createFBO(pondW * SCENE_SCALE, pondH * SCENE_SCALE);
-    shadowFBO = createFBO(pondW, pondH);
-    blurFBO = createFBO(pondW, pondH);
+    const sceneScale = isFullScreenMobile ? 1.5 : SCENE_SCALE;
+    const shadowW = Math.max(96, Math.round(pondW * 0.5));
+    const shadowH = Math.max(96, Math.round(pondH * 0.5));
+    sceneFBO = createFBO(Math.round(pondW * sceneScale), Math.round(pondH * sceneScale));
+    shadowFBO = createFBO(shadowW, shadowH);
+    blurFBO = createFBO(shadowW, shadowH);
     rippleTex = createTexture(simW, simH, null, false);
+    rippleDirty = true;
   }
 
   function initShaders() {
@@ -416,10 +428,11 @@
       layout(location = 0) in vec2 a_pos;
       layout(location = 1) in vec2 a_uv;
       uniform vec2 u_pondSize;
+      uniform vec2 u_offset;
       out vec2 v_uv;
       void main() {
         v_uv = a_uv;
-        vec2 ndc = (a_pos / u_pondSize) * 2.0 - 1.0;
+        vec2 ndc = ((a_pos + u_offset) / u_pondSize) * 2.0 - 1.0;
         gl_Position = vec4(ndc.x, -ndc.y, 0.0, 1.0);
       }
     `;
@@ -469,6 +482,11 @@
       uniform float u_alphaMult;
       out vec4 outColor;
       void main() {
+        if (abs(u_dir.x) + abs(u_dir.y) < 1e-6) {
+          float a = texture(u_tex, v_uv).a * u_alphaMult;
+          outColor = vec4(vec3(0.01, 0.04, 0.025) * a, a);
+          return;
+        }
         float weights[5] = float[](0.227027, 0.1945946, 0.1216216, 0.054054, 0.016216);
         vec4 acc = texture(u_tex, v_uv) * weights[0];
         for (int i = 1; i < 5; i++) {
@@ -638,6 +656,36 @@
     koiProgram = createProgram(koiVS, koiFS);
     blurProgram = createProgram(fullscreenVS, blurFS);
     waterProgram = createProgram(fullscreenVS, waterFS);
+
+    bgU = {
+      bgTex: gl.getUniformLocation(bgProgram, "u_bgTex"),
+      bgRect: gl.getUniformLocation(bgProgram, "u_bgRect"),
+      pondSize: gl.getUniformLocation(bgProgram, "u_pondSize"),
+      fullScreen: gl.getUniformLocation(bgProgram, "u_fullScreen"),
+      rotateBg: gl.getUniformLocation(bgProgram, "u_rotateBg"),
+    };
+    koiU = {
+      pondSize: gl.getUniformLocation(koiProgram, "u_pondSize"),
+      offset: gl.getUniformLocation(koiProgram, "u_offset"),
+      isShadow: gl.getUniformLocation(koiProgram, "u_isShadow"),
+      koiTex: gl.getUniformLocation(koiProgram, "u_koiTex"),
+    };
+    blurU = {
+      tex: gl.getUniformLocation(blurProgram, "u_tex"),
+      dir: gl.getUniformLocation(blurProgram, "u_dir"),
+      alphaMult: gl.getUniformLocation(blurProgram, "u_alphaMult"),
+    };
+    waterU = {
+      sceneTex: gl.getUniformLocation(waterProgram, "u_sceneTex"),
+      bgTex: gl.getUniformLocation(waterProgram, "u_bgTex"),
+      rippleTex: gl.getUniformLocation(waterProgram, "u_rippleTex"),
+      pondSize: gl.getUniformLocation(waterProgram, "u_pondSize"),
+      simSize: gl.getUniformLocation(waterProgram, "u_simSize"),
+      bgRect: gl.getUniformLocation(waterProgram, "u_bgRect"),
+      fullScreen: gl.getUniformLocation(waterProgram, "u_fullScreen"),
+      time: gl.getUniformLocation(waterProgram, "u_time"),
+      clickRings: gl.getUniformLocation(waterProgram, "u_clickRings"),
+    };
 
     quadVAO = gl.createVertexArray();
     gl.bindVertexArray(quadVAO);
@@ -865,6 +913,9 @@
           spineNy: new Float32Array(MESH_COLS + 1),
           spineTx: new Float32Array(MESH_COLS + 1),
           spineTy: new Float32Array(MESH_COLS + 1),
+          rawY: new Float32Array(MESH_COLS + 1),
+          localX: new Float32Array(MESH_COLS + 1),
+          localY: new Float32Array(MESH_COLS + 1),
         };
       })
     );
@@ -1265,7 +1316,7 @@
     const amp = koi.tailAmp * ampScale;
     const turnBend = koi.smoothTurnBend;
 
-    const rawY = new Float32Array(MESH_COLS + 1);
+    const rawY = koi.rawY;
     for (let c = 0; c <= MESH_COLS; c++) {
       const tu = c / MESH_COLS;
       const u = 1 - tu;
@@ -1277,8 +1328,8 @@
     const pivotC = Math.round((koi.px / w) * MESH_COLS);
     const segLen = w / MESH_COLS;
 
-    const localX = new Float32Array(MESH_COLS + 1);
-    const localY = new Float32Array(MESH_COLS + 1);
+    const localX = koi.localX;
+    const localY = koi.localY;
     localX[pivotC] = 0;
     localY[pivotC] = 0;
 
@@ -1387,6 +1438,7 @@
         }
       }
     }
+    rippleDirty = true;
   }
 
   function dropClickSplash(sx, sy) {
@@ -1417,6 +1469,7 @@
     }
     if (clickRings.length >= 6) clickRings.shift();
     clickRings.push({ sx, sy, age: 0, duration: 0.9, speed: 145 });
+    rippleDirty = true;
   }
 
   function disturbLine(x0, y0, x1, y1, radius, strength) {
@@ -1452,6 +1505,7 @@
     const tmp = prevH;
     prevH = currH;
     currH = tmp;
+    rippleDirty = true;
   }
 
   function uploadRippleTexture() {
@@ -1479,40 +1533,27 @@
     gl.bindTexture(gl.TEXTURE_2D, rippleTex);
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, simW, simH, gl.RGBA, gl.UNSIGNED_BYTE, rippleTexBytes);
+    rippleDirty = false;
   }
 
   function drawKoiMeshes(isShadow, offsetX = 0, offsetY = 0) {
     gl.useProgram(koiProgram);
-    gl.uniform2f(gl.getUniformLocation(koiProgram, "u_pondSize"), pondW, pondH);
-    gl.uniform1f(gl.getUniformLocation(koiProgram, "u_isShadow"), isShadow ? 1.0 : 0.0);
-    gl.uniform1i(gl.getUniformLocation(koiProgram, "u_koiTex"), 0);
+    gl.uniform2f(koiU.pondSize, pondW, pondH);
+    gl.uniform2f(koiU.offset, offsetX, offsetY);
+    gl.uniform1f(koiU.isShadow, isShadow ? 1.0 : 0.0);
+    gl.uniform1i(koiU.koiTex, 0);
 
+    gl.activeTexture(gl.TEXTURE0);
     for (const koi of kois) {
-      if (isShadow && (offsetX !== 0 || offsetY !== 0)) {
-        const pos = koi.mesh.positions;
-        const shifted = new Float32Array(pos.length);
-        for (let i = 0; i < pos.length; i += 2) {
-          shifted[i] = pos[i] + offsetX;
-          shifted[i + 1] = pos[i + 1] + offsetY;
-        }
-        gl.bindBuffer(gl.ARRAY_BUFFER, koi.mesh.posBuf);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, shifted);
-      }
-
-      gl.activeTexture(gl.TEXTURE0);
       gl.bindTexture(gl.TEXTURE_2D, koi.tex);
       gl.bindVertexArray(koi.mesh.vao);
       gl.drawElements(gl.TRIANGLES, koi.mesh.indexCount, gl.UNSIGNED_SHORT, 0);
-
-      if (isShadow && (offsetX !== 0 || offsetY !== 0)) {
-        gl.bindBuffer(gl.ARRAY_BUFFER, koi.mesh.posBuf);
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, koi.mesh.positions);
-      }
     }
     gl.bindVertexArray(null);
   }
 
   function renderWebGLScene() {
+    if (!glInitialized || !ready) return;
     const normBgX = bgRect.x / pondW;
     const normBgY = bgRect.y / pondH;
     const normBgW = bgRect.w / pondW;
@@ -1522,7 +1563,7 @@
     gl.enable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
 
-    // 1. Render skinned koi silhouettes into shadowFBO & run 2-pass Gaussian blur
+    // 1. Render skinned koi silhouettes into half-res shadowFBO & run 2-pass Gaussian blur
     gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO.fbo);
     gl.viewport(0, 0, shadowFBO.width, shadowFBO.height);
     gl.clearColor(0, 0, 0, 0);
@@ -1532,20 +1573,20 @@
     gl.disable(gl.BLEND);
     gl.useProgram(blurProgram);
     gl.bindVertexArray(quadVAO);
-    gl.uniform1i(gl.getUniformLocation(blurProgram, "u_tex"), 0);
+    gl.uniform1i(blurU.tex, 0);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, blurFBO.fbo);
     gl.viewport(0, 0, blurFBO.width, blurFBO.height);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, shadowFBO.tex);
-    gl.uniform2f(gl.getUniformLocation(blurProgram, "u_dir"), 2.4 / pondW, 0.0);
-    gl.uniform1f(gl.getUniformLocation(blurProgram, "u_alphaMult"), 1.0);
+    gl.uniform2f(blurU.dir, 2.4 / pondW, 0.0);
+    gl.uniform1f(blurU.alphaMult, 1.0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, shadowFBO.fbo);
     gl.bindTexture(gl.TEXTURE_2D, blurFBO.tex);
-    gl.uniform2f(gl.getUniformLocation(blurProgram, "u_dir"), 0.0, 2.4 / pondH);
-    gl.uniform1f(gl.getUniformLocation(blurProgram, "u_alphaMult"), 0.68);
+    gl.uniform2f(blurU.dir, 0.0, 2.4 / pondH);
+    gl.uniform1f(blurU.alphaMult, 0.68);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     // 2. Render pond floor + blurred shadows + opaque/feathered skinned koi into sceneFBO
@@ -1559,11 +1600,11 @@
     gl.useProgram(bgProgram);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, activeBgTex);
-    gl.uniform1i(gl.getUniformLocation(bgProgram, "u_bgTex"), 0);
-    gl.uniform4f(gl.getUniformLocation(bgProgram, "u_bgRect"), normBgX, normBgY, normBgW, normBgH);
-    gl.uniform2f(gl.getUniformLocation(bgProgram, "u_pondSize"), pondW, pondH);
-    gl.uniform1f(gl.getUniformLocation(bgProgram, "u_fullScreen"), fullScreenFlag);
-    gl.uniform1f(gl.getUniformLocation(bgProgram, "u_rotateBg"), rotateBg90 ? 1.0 : 0.0);
+    gl.uniform1i(bgU.bgTex, 0);
+    gl.uniform4f(bgU.bgRect, normBgX, normBgY, normBgW, normBgH);
+    gl.uniform2f(bgU.pondSize, pondW, pondH);
+    gl.uniform1f(bgU.fullScreen, fullScreenFlag);
+    gl.uniform1f(bgU.rotateBg, rotateBg90 ? 1.0 : 0.0);
     gl.bindVertexArray(quadVAO);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
@@ -1571,8 +1612,8 @@
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
     gl.useProgram(blurProgram);
     gl.bindTexture(gl.TEXTURE_2D, shadowFBO.tex);
-    gl.uniform2f(gl.getUniformLocation(blurProgram, "u_dir"), 0.0, 0.0);
-    gl.uniform1f(gl.getUniformLocation(blurProgram, "u_alphaMult"), 1.0);
+    gl.uniform2f(blurU.dir, 0.0, 0.0);
+    gl.uniform1f(blurU.alphaMult, 1.0);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
     drawKoiMeshes(false);
@@ -1587,33 +1628,31 @@
     gl.useProgram(waterProgram);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, sceneFBO.tex);
-    gl.uniform1i(gl.getUniformLocation(waterProgram, "u_sceneTex"), 0);
+    gl.uniform1i(waterU.sceneTex, 0);
 
     gl.activeTexture(gl.TEXTURE1);
-    gl.bindTexture(gl.TEXTURE_2D, isFullScreenMobile && bgMobileTex ? bgMobileTex : bgTex);
-    gl.uniform1i(gl.getUniformLocation(waterProgram, "u_bgTex"), 1);
+    gl.bindTexture(gl.TEXTURE_2D, activeBgTex);
+    gl.uniform1i(waterU.bgTex, 1);
 
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, rippleTex);
-    gl.uniform1i(gl.getUniformLocation(waterProgram, "u_rippleTex"), 2);
+    gl.uniform1i(waterU.rippleTex, 2);
 
-    gl.uniform2f(gl.getUniformLocation(waterProgram, "u_pondSize"), pondW, pondH);
-    gl.uniform2f(gl.getUniformLocation(waterProgram, "u_simSize"), simW, simH);
-    gl.uniform4f(gl.getUniformLocation(waterProgram, "u_bgRect"), normBgX, normBgY, normBgW, normBgH);
-    gl.uniform1f(gl.getUniformLocation(waterProgram, "u_fullScreen"), fullScreenFlag);
-    gl.uniform1f(gl.getUniformLocation(waterProgram, "u_time"), simTime);
+    gl.uniform2f(waterU.pondSize, pondW, pondH);
+    gl.uniform2f(waterU.simSize, simW, simH);
+    gl.uniform4f(waterU.bgRect, normBgX, normBgY, normBgW, normBgH);
+    gl.uniform1f(waterU.fullScreen, fullScreenFlag);
+    gl.uniform1f(waterU.time, simTime);
 
-    const ringData = new Float32Array(24);
-    for (let i = 0; i < 6; i++) {
-      if (i < clickRings.length) {
-        const r = clickRings[i];
-        ringData[i * 4] = r.sx;
-        ringData[i * 4 + 1] = r.sy;
-        ringData[i * 4 + 2] = r.age;
-        ringData[i * 4 + 3] = r.duration;
-      }
+    ringData.fill(0);
+    for (let i = 0; i < 6 && i < clickRings.length; i++) {
+      const r = clickRings[i];
+      ringData[i * 4] = r.sx;
+      ringData[i * 4 + 1] = r.sy;
+      ringData[i * 4 + 2] = r.age;
+      ringData[i * 4 + 3] = r.duration;
     }
-    gl.uniform4fv(gl.getUniformLocation(waterProgram, "u_clickRings"), ringData);
+    gl.uniform4fv(waterU.clickRings, ringData);
 
     gl.bindVertexArray(quadVAO);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
@@ -1621,6 +1660,11 @@
   }
 
   function tick(now) {
+    if (document.hidden) {
+      lastTime = 0;
+      requestAnimationFrame(tick);
+      return;
+    }
     if (!lastTime) lastTime = now;
     const rawDt = Math.min(0.05, Math.max(0, (now - lastTime) / 1000));
     lastTime = now;
@@ -1655,8 +1699,15 @@
       accumulator -= FIXED_STEP;
       steps++;
     }
+    // Snap 60Hz jitter cleanly so minor 1-2ms timing variance never alternates 0/2 steps
+    if (steps === 0 && accumulator >= FIXED_STEP * 0.86) {
+      stepRipples();
+      accumulator = 0;
+    }
 
-    uploadRippleTexture();
+    if (rippleDirty) {
+      uploadRippleTexture();
+    }
     renderWebGLScene();
     requestAnimationFrame(tick);
   }
@@ -1862,7 +1913,7 @@
       cssH = Math.max(125, Math.floor(cssH));
     }
 
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.75 : 2);
     const targetW = Math.round(cssW * dpr);
     const targetH = Math.round(cssH * dpr);
 
@@ -1892,6 +1943,28 @@
     const resizeObserver = new ResizeObserver(updateCanvasSize);
     resizeObserver.observe(stage);
     window.addEventListener("resize", updateCanvasSize);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        lastTime = 0;
+        accumulator = 0;
+        activePointers.clear();
+      }
+    });
+    canvas.addEventListener("webglcontextlost", (e) => {
+      e.preventDefault();
+      glInitialized = false;
+    });
+    canvas.addEventListener("webglcontextrestored", async () => {
+      initShaders();
+      await Promise.all([initBackground(), initKois()]);
+      for (const koi of kois) {
+        updateKoiMesh(koi);
+      }
+      uploadRippleTexture();
+      lastTime = 0;
+      accumulator = 0;
+      renderWebGLScene();
+    });
   }
 
   async function main() {
