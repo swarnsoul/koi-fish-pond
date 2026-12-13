@@ -891,20 +891,23 @@
     return true;
   }
 
-  function pickNewTarget(koi, preferredAngle = null) {
+  function pickNewTarget(koi, preferredAngle = null, escapeMinDist = 0) {
     let bestX = pondW * 0.5;
     let bestY = pondH * 0.5;
     let bestScore = -1e9;
 
-    // Allow targets all across the pond and noticeably beyond the edges so fish swim in and out
-    const overEdge = isFullScreenMobile ? 42 : 54;
+    // During calm roaming fish can dip past pond edges; startled escapes steer into open visible pond
+    const overEdge = escapeMinDist > 0 ? -18 : isFullScreenMobile ? 42 : 54;
     const preferBorder = preferredAngle === null && Math.random() < 0.55;
 
     for (let attempt = 0; attempt < 24; attempt++) {
       let cx;
       let cy;
       if (preferredAngle !== null && attempt < 8) {
-        const dist = 160 + Math.random() * 165;
+        const dist =
+          escapeMinDist > 0
+            ? escapeMinDist + Math.random() * 110
+            : 160 + Math.random() * 165;
         cx = clamp(koi.x + Math.cos(preferredAngle) * dist, -overEdge, pondW + overEdge);
         cy = clamp(koi.y + Math.sin(preferredAngle) * dist, -overEdge, pondH + overEdge);
       } else if (preferBorder && attempt < 10) {
@@ -970,49 +973,47 @@
       let targetSpeed = calmTargetSpeed;
       let isTurningEscape = false;
       let burstTurnBoost = 1;
-      let burstFreqBoost = 1;
       let speedLerp = 1 - Math.exp(-2.6 * dt);
+      let escapeElapsed = 99;
 
       if (koi.burstTimer > 0) {
         koi.burstTimer = Math.max(0, koi.burstTimer - dt);
         const elapsed = koi.burstDuration - koi.burstTimer;
+        escapeElapsed = elapsed;
 
-        if (elapsed < 0.16) {
-          // Phase 1: Quick C-start snap turn away from touch point
+        if (elapsed < 0.11) {
+          // Phase 1: Instantaneous C-start snap turn & explosive launch away from touch point
           isTurningEscape = true;
           const alignErr = Math.abs(wrapAngle(koi.escapeAngle - koi.angle));
-          const alignScale = clamp(Math.cos(alignErr * 0.55), 0.25, 1.0);
-          targetSpeed = koi.burstPeakSpeed * (0.45 + 0.55 * (elapsed / 0.16)) * alignScale;
-          speedLerp = 1 - Math.exp(-16 * dt);
-          burstFreqBoost = 1.65;
-          burstTurnBoost = 6.5;
-        } else if (elapsed < 0.52) {
-          // Phase 2: Short-distance fast dart away
-          const p = (elapsed - 0.16) / 0.36;
-          targetSpeed = koi.burstPeakSpeed * (1.0 - 0.28 * p);
-          speedLerp = 1 - Math.exp(-12 * dt);
-          burstFreqBoost = 1.45 - 0.25 * p;
-          burstTurnBoost = 1.5;
+          const alignScale = clamp(Math.cos(alignErr * 0.42), 0.55, 1.0);
+          targetSpeed = koi.burstPeakSpeed * (0.68 + 0.32 * (elapsed / 0.11)) * alignScale;
+          speedLerp = 1 - Math.exp(-28 * dt);
+          burstTurnBoost = 11.0;
+        } else if (elapsed < 0.74) {
+          // Phase 2: Sustained high-speed dart over a considerable distance away
+          const p = (elapsed - 0.11) / 0.63;
+          targetSpeed = koi.burstPeakSpeed * (1.0 - 0.25 * p);
+          speedLerp = 1 - Math.exp(-18 * dt);
+          burstTurnBoost = 2.4;
         } else {
-          // Phase 3: Gradually slow down & settle into calm coasting before normal cruise
-          const p = (elapsed - 0.52) / Math.max(0.1, koi.burstDuration - 0.52); // 0 -> 1
-          const decel = Math.pow(1 - p, 2.4);
-          const settleFloor = koi.baseSpeed * 0.42;
-          const dartTailSpeed = koi.burstPeakSpeed * 0.72;
+          // Phase 3: Gradual coasting deceleration & settle back to calm swimming
+          const p = (elapsed - 0.74) / Math.max(0.1, koi.burstDuration - 0.74); // 0 -> 1
+          const decel = Math.pow(1 - p, 1.95);
+          const settleFloor = koi.baseSpeed * 0.48;
+          const dartTailSpeed = koi.burstPeakSpeed * 0.75;
           const settledSpeed = settleFloor + (dartTailSpeed - settleFloor) * decel;
-          // Smoothly blend back into calm kick-and-coast over the last 30% of settling
-          const calmBlend = smoothstep(0.7, 1.0, p);
+          // Smoothly blend back into calm kick-and-coast over the last 25% of settling
+          const calmBlend = smoothstep(0.75, 1.0, p);
           targetSpeed = settledSpeed + (calmTargetSpeed - settledSpeed) * calmBlend;
-          speedLerp = 1 - Math.exp(-4.2 * dt);
-          burstFreqBoost = 1.0 + 0.25 * decel;
-          burstTurnBoost = 0.85;
+          speedLerp = 1 - Math.exp(-5.5 * dt);
+          burstTurnBoost = 1.05;
         }
       }
 
       koi.currentSpeed += (targetSpeed - koi.currentSpeed) * speedLerp;
 
       const distToTarget = Math.hypot(koi.targetX - koi.x, koi.targetY - koi.y);
-      if (distToTarget < 34 || koi.targetTimer > 9.5) {
+      if ((distToTarget < 34 && koi.burstTimer <= 0.7) || koi.targetTimer > 9.5) {
         pickNewTarget(koi);
       }
 
@@ -1022,29 +1023,29 @@
         : Math.atan2(koi.targetY - koi.y, koi.targetX - koi.x);
       const targetErr = wrapAngle(desiredAngle - koi.angle);
       const targetTurn = clamp(
-        targetErr * (isTurningEscape ? 4.2 : 1.15) * burstTurnBoost,
-        isTurningEscape ? -14.0 : -4.5,
-        isTurningEscape ? 14.0 : 4.5
+        targetErr * (isTurningEscape ? 6.5 : 1.15) * burstTurnBoost,
+        isTurningEscape ? -22.0 : -4.8,
+        isTurningEscape ? 22.0 : 4.8
       );
 
       const n1 = noise1D(koi.noiseTime * 0.36 + koi.seed);
       const n2 = noise1D(koi.noiseTime * 0.92 + koi.seed * 1.7 + 43.3);
-      const wanderTurn = (n1 * 0.28 + n2 * 0.12) * (koi.burstTimer > 0 ? 0.2 : 1);
+      const wanderTurn = (n1 * 0.28 + n2 * 0.12) * (koi.burstTimer > 0 ? 0.15 : 1);
 
-      // 3. Soft return-to-pond steering ONLY after swimming well past the pond edges
+      // 3. Soft return-to-pond steering when near/past borders (keeps startled bursts arcing inside view)
       let centerPullTurn = 0;
-      const beyondMargin = 32;
-      const overLeft = Math.max(0, -beyondMargin - koi.x) / 55;
-      const overRight = Math.max(0, koi.x - (pondW + beyondMargin)) / 55;
-      const overTop = Math.max(0, -beyondMargin - koi.y) / 55;
-      const overBottom = Math.max(0, koi.y - (pondH + beyondMargin)) / 55;
+      const beyondMargin = koi.burstTimer > 0 ? 8 : 34;
+      const overLeft = Math.max(0, -beyondMargin - koi.x) / 52;
+      const overRight = Math.max(0, koi.x - (pondW + beyondMargin)) / 52;
+      const overTop = Math.max(0, -beyondMargin - koi.y) / 52;
+      const overBottom = Math.max(0, koi.y - (pondH + beyondMargin)) / 52;
       const edgePressure = Math.max(overLeft, overRight, overTop, overBottom);
       if (edgePressure > 0) {
         const centerAngle = Math.atan2(pondH * 0.5 - koi.y, pondW * 0.5 - koi.x);
         const centerErr = wrapAngle(centerAngle - koi.angle);
-        centerPullTurn = centerErr * clamp(edgePressure, 0, 1.8) * 2.2;
-        if (edgePressure > 0.6 && koi.burstTimer <= 0) {
-          pickNewTarget(koi, centerAngle + (Math.random() - 0.5) * 0.8);
+        centerPullTurn = centerErr * clamp(edgePressure, 0, 2.2) * (koi.burstTimer > 0 ? 3.2 : 2.2);
+        if (edgePressure > 0.55 && (koi.burstTimer <= 0.4 || escapeElapsed > 0.28)) {
+          pickNewTarget(koi, centerAngle + (Math.random() - 0.5) * 0.7, koi.burstTimer > 0 ? 220 : 0);
         }
       }
 
@@ -1137,8 +1138,8 @@
         const predY = dpY + dvY * tClosest;
         const distPred = Math.hypot(predX, predY);
 
-        const avoidDist = 96;
-        if (distNow < 118 || distPred < avoidDist) {
+        const avoidDist = koi.burstTimer > 0 || other.burstTimer > 0 ? 122 : 96;
+        if (distNow < 126 || distPred < avoidDist) {
           const useX = distPred < distNow ? predX : dpX;
           const useY = distPred < distNow ? predY : dpY;
           const awayAngle = Math.atan2(useY, useX);
@@ -1147,27 +1148,29 @@
             err = (koi.id < other.id ? 1 : -1) * 1.4;
           }
           const urgency = Math.max(
-            clamp((118 - distNow) / 62, 0, 1.6),
-            clamp((avoidDist - distPred) / 58, 0, 1.6)
+            clamp((126 - distNow) / 64, 0, 1.8),
+            clamp((avoidDist - distPred) / 58, 0, 1.8)
           );
-          fishAvoidTurn += err * urgency * 2.4;
+          const dodgeBoost = koi.burstTimer > 0 || other.burstTimer > 0 ? 3.4 : 2.4;
+          fishAvoidTurn += err * urgency * dodgeBoost;
 
-          if (distNow < 98 && koi.burstTimer <= 0 && koi.targetTimer > 0.6) {
+          if (distNow < 104 && koi.burstTimer <= 0 && koi.targetTimer > 0.6) {
             pickNewTarget(koi, awayAngle);
           }
         }
       }
 
-      const maxTurn = isTurningEscape ? 14.0 : koi.burstTimer > 0 ? 4.8 : 1.65;
+      const dodgeCap = Math.abs(fishAvoidTurn) > 1.1 ? 3.2 : 1.65;
+      const maxTurn = isTurningEscape ? 22.0 : koi.burstTimer > 0 ? 5.8 : dodgeCap;
       const desiredTurnRate = clamp(
         targetTurn + wanderTurn + centerPullTurn + obstacleTurn + fishAvoidTurn,
         -maxTurn,
         maxTurn
       );
       const angInertia = isTurningEscape
-        ? 1 - Math.exp(-22 * dt)
+        ? 1 - Math.exp(-38 * dt)
         : koi.burstTimer > 0
-          ? 1 - Math.exp(-10 * dt)
+          ? 1 - Math.exp(-12 * dt)
           : 1 - Math.exp(-4.5 * dt);
       koi.angVel += (desiredTurnRate - koi.angVel) * angInertia;
       koi.angle = wrapAngle(koi.angle + koi.angVel * dt);
@@ -1184,9 +1187,9 @@
         const dx = koi.x - other.x;
         const dy = koi.y - other.y;
         const d = Math.hypot(dx, dy);
-        const minSep = 70;
+        const minSep = 78;
         if (d < minSep && d > 0.01) {
-          const push = (minSep - d) * 0.25;
+          const push = (minSep - d) * 0.35;
           koi.x = clamp(koi.x + (dx / d) * push, -outerLimit, pondW + outerLimit);
           koi.y = clamp(koi.y + (dy / d) * push, -outerLimit, pondH + outerLimit);
         }
@@ -1226,23 +1229,25 @@
         }
       }
 
-      // Sync spine undulation & wing rowing proportionally to speed (gentle idle sway when settled)
+      // Sync spine undulation & wing rowing proportionally to speed (anti-aliased cap at high burst speed)
       const activeSpeed = Math.max(4.5, koi.currentSpeed);
-      const phaseStep = activeSpeed * koi.swimRate * burstFreqBoost * dt;
+      const effSwimSpeed =
+        activeSpeed <= 45 ? activeSpeed : 45 + Math.pow(activeSpeed - 45, 0.62) * 2.8;
+      const phaseStep = effSwimSpeed * koi.swimRate * dt;
       koi.swimPhase += phaseStep;
       koi.finPhase += phaseStep * 0.92 + dt * 0.9;
 
       koi.wakeAccum += koi.currentSpeed * dt;
       const wakeStep = koi.burstTimer > 0 ? 4.5 : 5.8;
       if (koi.wakeAccum >= wakeStep) {
-        koi.wakeAccum -= wakeStep;
+        koi.wakeAccum = Math.min(koi.wakeAccum - wakeStep, wakeStep);
         const tailDist = koi.px * 0.85;
         const tailSweep = Math.sin(koi.swimPhase - koi.waveNumber) * (koi.tailAmp * 0.65);
         const cosH = Math.cos(koi.angle);
         const sinH = Math.sin(koi.angle);
         const wx = koi.x - cosH * tailDist - sinH * tailSweep;
         const wy = koi.y - sinH * tailDist + cosH * tailSweep;
-        const speedScale = clamp(koi.currentSpeed / 32, 0.7, 2.8);
+        const speedScale = clamp(koi.currentSpeed / 32, 0.7, 3.4);
         dropRipple(wx / SIM_SCALE, wy / SIM_SCALE, 2.7, 13.0 * speedScale);
       }
     }
@@ -1252,8 +1257,11 @@
     const w = koi.w;
     const h = koi.h;
     // Scale tail flex naturally: relaxed gentle curve when coasting/settled, strong whip when darting
-    const speedNorm = clamp(koi.currentSpeed / koi.baseSpeed, 0.35, 3.2);
-    const ampScale = 0.45 + 0.42 * smoothstep(0.35, 1.5, speedNorm) + 0.28 * smoothstep(1.5, 3.2, speedNorm);
+    const speedNorm = clamp(koi.currentSpeed / koi.baseSpeed, 0.35, 5.5);
+    const ampScale =
+      0.45 +
+      0.42 * smoothstep(0.35, 1.5, speedNorm) +
+      0.44 * smoothstep(1.5, 5.5, speedNorm);
     const amp = koi.tailAmp * ampScale;
     const turnBend = koi.smoothTurnBend;
 
@@ -1685,7 +1693,21 @@
         ? Math.atan2(dy, dx) + (Math.random() - 0.5) * 0.28
         : koi.angle + (Math.random() < 0.5 ? 1.1 : -1.1);
 
-    // Choose a rock-clear escape heading near the direct away angle so fish dart into open water
+    // If direct away-angle points straight out of a close border, blend slightly inward along the pond
+    const lookX = koi.x + Math.cos(escapeAngle) * 185;
+    const lookY = koi.y + Math.sin(escapeAngle) * 185;
+    if (lookX < 10 || lookX > pondW - 10 || lookY < 10 || lookY > pondH - 10) {
+      const toCenter = Math.atan2(pondH * 0.5 - koi.y, pondW * 0.5 - koi.x);
+      const candA = wrapAngle(escapeAngle + 0.65);
+      const candB = wrapAngle(escapeAngle - 0.65);
+      const bestTurn =
+        Math.abs(wrapAngle(candA - toCenter)) <= Math.abs(wrapAngle(candB - toCenter))
+          ? candA
+          : candB;
+      escapeAngle = bestTurn;
+    }
+
+    // Choose a rock-clear escape heading near the chosen angle so fish dart into open water
     const clearDist = 140;
     const testX = koi.x + Math.cos(escapeAngle) * clearDist;
     const testY = koi.y + Math.sin(escapeAngle) * clearDist;
@@ -1702,12 +1724,17 @@
       }
     }
 
+    const snapErr = wrapAngle(escapeAngle - koi.angle);
     koi.escapeAngle = escapeAngle;
-    koi.burstDuration = 2.15;
+    koi.burstDuration = 2.55;
     koi.burstTimer = koi.burstDuration;
-    koi.burstPeakSpeed = clamp(koi.baseSpeed * (7.2 + 2.0 * strength), 125, 195);
-    koi.scareCooldown = 0.55;
-    pickNewTarget(koi, escapeAngle);
+    koi.burstPeakSpeed = clamp(koi.baseSpeed * (13.0 + 4.5 * strength), 245, 325);
+    koi.scareCooldown = 0.35;
+    // Sudden immediate reflex kick on touch frame so reaction looks instant
+    koi.angVel = clamp(snapErr * 16.0, -20.0, 20.0);
+    koi.currentSpeed = Math.max(koi.currentSpeed, koi.burstPeakSpeed * 0.45);
+    koi.swimPhase += snapErr >= 0 ? 1.1 : -1.1;
+    pickNewTarget(koi, escapeAngle, 260);
   }
 
   // Click on a fish -> startles only that fish; touch/tap water near fish -> nearby fish dart away & settle
@@ -1734,24 +1761,24 @@
 
     if (isDragTouch) {
       for (const h of hits) {
-        if (h.dBody < 82) {
-          triggerKoiStartle(h.koi, px, py, 0.85);
+        if (h.dBody < 105) {
+          triggerKoiStartle(h.koi, px, py, 0.9);
         }
       }
       return;
     }
 
     // Direct click/tap on a fish: startle ONLY that clicked fish
-    if (closestKoi && closestDist <= 46) {
+    if (closestKoi && closestDist <= 38) {
       triggerKoiStartle(closestKoi, px, py, 1.0);
       return;
     }
 
     // Touching/tapping open water: startle nearby fish within splash radius so they dart away & settle
     for (const h of hits) {
-      if (h.dBody <= 118) {
-        const proximity = 1 - (h.dBody - 46) / 72;
-        triggerKoiStartle(h.koi, px, py, clamp(0.65 + 0.4 * proximity, 0.65, 1.0));
+      if (h.dBody <= 145) {
+        const proximity = 1 - (h.dBody - 38) / 107;
+        triggerKoiStartle(h.koi, px, py, clamp(0.68 + 0.35 * proximity, 0.68, 1.0));
       }
     }
   }
