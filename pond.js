@@ -981,26 +981,26 @@
         const elapsed = koi.burstDuration - koi.burstTimer;
         escapeElapsed = elapsed;
 
-        if (elapsed < 0.11) {
-          // Phase 1: Instantaneous C-start snap turn & explosive launch away from touch point
+        if (elapsed < 0.09) {
+          // Phase 1: Instantaneous C-start snap turn & launch away from touch point
           isTurningEscape = true;
           const alignErr = Math.abs(wrapAngle(koi.escapeAngle - koi.angle));
           const alignScale = clamp(Math.cos(alignErr * 0.42), 0.55, 1.0);
-          targetSpeed = koi.burstPeakSpeed * (0.68 + 0.32 * (elapsed / 0.11)) * alignScale;
-          speedLerp = 1 - Math.exp(-28 * dt);
+          targetSpeed = koi.burstPeakSpeed * (0.68 + 0.32 * (elapsed / 0.09)) * alignScale;
+          speedLerp = 1 - Math.exp(-30 * dt);
           burstTurnBoost = 11.0;
-        } else if (elapsed < 0.54) {
-          // Phase 2: Brisk high-speed dart away from interaction point
-          const p = (elapsed - 0.11) / 0.43;
-          targetSpeed = koi.burstPeakSpeed * (1.0 - 0.25 * p);
+        } else if (elapsed < 0.38) {
+          // Phase 2: Short, crisp high-speed dart away
+          const p = (elapsed - 0.09) / 0.29;
+          targetSpeed = koi.burstPeakSpeed * (1.0 - 0.28 * p);
           speedLerp = 1 - Math.exp(-18 * dt);
           burstTurnBoost = 2.4;
         } else {
           // Phase 3: Gradual coasting deceleration & settle back to calm swimming
-          const p = (elapsed - 0.54) / Math.max(0.1, koi.burstDuration - 0.54); // 0 -> 1
-          const decel = Math.pow(1 - p, 2.1);
+          const p = (elapsed - 0.38) / Math.max(0.1, koi.burstDuration - 0.38); // 0 -> 1
+          const decel = Math.pow(1 - p, 2.35);
           const settleFloor = koi.baseSpeed * 0.48;
-          const dartTailSpeed = koi.burstPeakSpeed * 0.75;
+          const dartTailSpeed = koi.burstPeakSpeed * 0.72;
           const settledSpeed = settleFloor + (dartTailSpeed - settleFloor) * decel;
           // Smoothly blend back into calm kick-and-coast over the last 25% of settling
           const calmBlend = smoothstep(0.75, 1.0, p);
@@ -1726,15 +1726,15 @@
 
     const snapErr = wrapAngle(escapeAngle - koi.angle);
     koi.escapeAngle = escapeAngle;
-    koi.burstDuration = 2.25;
+    koi.burstDuration = 1.75;
     koi.burstTimer = koi.burstDuration;
-    koi.burstPeakSpeed = clamp(koi.baseSpeed * (10.8 + 3.6 * strength), 205, 265);
+    koi.burstPeakSpeed = clamp(koi.baseSpeed * (8.2 + 2.6 * strength), 150, 195);
     koi.scareCooldown = 0.35;
     // Sudden immediate reflex kick on touch frame so reaction looks instant
     koi.angVel = clamp(snapErr * 16.0, -20.0, 20.0);
     koi.currentSpeed = Math.max(koi.currentSpeed, koi.burstPeakSpeed * 0.45);
     koi.swimPhase += snapErr >= 0 ? 1.1 : -1.1;
-    pickNewTarget(koi, escapeAngle, 185);
+    pickNewTarget(koi, escapeAngle, 125);
   }
 
   // Click on a fish -> startles only that fish; touch/tap water near fish -> nearby fish dart away & settle
