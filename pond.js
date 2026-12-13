@@ -989,16 +989,16 @@
           targetSpeed = koi.burstPeakSpeed * (0.68 + 0.32 * (elapsed / 0.11)) * alignScale;
           speedLerp = 1 - Math.exp(-28 * dt);
           burstTurnBoost = 11.0;
-        } else if (elapsed < 0.74) {
-          // Phase 2: Sustained high-speed dart over a considerable distance away
-          const p = (elapsed - 0.11) / 0.63;
+        } else if (elapsed < 0.54) {
+          // Phase 2: Brisk high-speed dart away from interaction point
+          const p = (elapsed - 0.11) / 0.43;
           targetSpeed = koi.burstPeakSpeed * (1.0 - 0.25 * p);
           speedLerp = 1 - Math.exp(-18 * dt);
           burstTurnBoost = 2.4;
         } else {
           // Phase 3: Gradual coasting deceleration & settle back to calm swimming
-          const p = (elapsed - 0.74) / Math.max(0.1, koi.burstDuration - 0.74); // 0 -> 1
-          const decel = Math.pow(1 - p, 1.95);
+          const p = (elapsed - 0.54) / Math.max(0.1, koi.burstDuration - 0.54); // 0 -> 1
+          const decel = Math.pow(1 - p, 2.1);
           const settleFloor = koi.baseSpeed * 0.48;
           const dartTailSpeed = koi.burstPeakSpeed * 0.75;
           const settledSpeed = settleFloor + (dartTailSpeed - settleFloor) * decel;
@@ -1726,15 +1726,15 @@
 
     const snapErr = wrapAngle(escapeAngle - koi.angle);
     koi.escapeAngle = escapeAngle;
-    koi.burstDuration = 2.55;
+    koi.burstDuration = 2.25;
     koi.burstTimer = koi.burstDuration;
-    koi.burstPeakSpeed = clamp(koi.baseSpeed * (13.0 + 4.5 * strength), 245, 325);
+    koi.burstPeakSpeed = clamp(koi.baseSpeed * (10.8 + 3.6 * strength), 205, 265);
     koi.scareCooldown = 0.35;
     // Sudden immediate reflex kick on touch frame so reaction looks instant
     koi.angVel = clamp(snapErr * 16.0, -20.0, 20.0);
     koi.currentSpeed = Math.max(koi.currentSpeed, koi.burstPeakSpeed * 0.45);
     koi.swimPhase += snapErr >= 0 ? 1.1 : -1.1;
-    pickNewTarget(koi, escapeAngle, 260);
+    pickNewTarget(koi, escapeAngle, 185);
   }
 
   // Click on a fish -> startles only that fish; touch/tap water near fish -> nearby fish dart away & settle
