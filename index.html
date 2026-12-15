@@ -24,11 +24,33 @@
         width="640"
         height="500"
         role="img"
-        aria-label="Interactive koi pond with three swimming koi fish and responsive water ripples"
+        aria-label="Interactive koi pond with swimming koi fish and responsive water ripples"
       ></canvas>
+
+      <div class="food-tray food-tray-left" id="food-tray-left" aria-label="Fish food packets (left corner)">
+        <button type="button" class="food-packet packet-takari" data-food="takari" aria-label="Takari Fish Food">
+          <img src="assets/food/packet-takari.png" alt="Takari Fish Food" draggable="false" />
+        </button>
+        <button type="button" class="food-packet packet-hokky" data-food="hokky" aria-label="Hokky Fish Food">
+          <img src="assets/food/packet-hokky.png" alt="Hokky Fish Food" draggable="false" />
+        </button>
+      </div>
+
+      <div class="food-tray food-tray-right" id="food-tray-right" aria-label="Fish food packets (right corner)">
+        <button type="button" class="food-packet packet-xing" data-food="xing" aria-label="Xing Fish Food">
+          <img src="assets/food/packet-xing.png" alt="Xing Fish Food" draggable="false" />
+        </button>
+      </div>
+
+      <div class="feeding-toast" id="feeding-toast" role="status" aria-live="polite" hidden>
+        <span class="feeding-toast-icon" aria-hidden="true">🐟</span>
+        <span class="feeding-toast-text">That's enough food for now! The fish can't eat this much. Please don't waste food. Wait a little while before feeding them again.</span>
+      </div>
     </section>
   </main>
 
+  <script src="garden.js"></script>
   <script src="pond.js"></script>
+  <script src="food.js"></script>
 </body>
 </html>
